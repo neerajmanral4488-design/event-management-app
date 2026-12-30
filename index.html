@@ -154,6 +154,7 @@
         await saveChallan(no, rows, items, { date: date, dispatched_by: toTitleCaseClient_(by), dispatched_to: toTitleCaseClient_(to),
           vehicle_no: q('#eVeh').value.trim(), remarks: q('#eRem').value.trim() }, toTitleCaseClient_(who));
         box.remove();
+        window.dispatchEvent(new Event('challan-edited'));
         alert(no + ' update ho gaya.');
         if (document.getElementById('disp-records').classList.contains('active')) pagedLoad_('challans');
       } catch (e) { msg.textContent = e.message || 'Save nahi ho paya.'; btn.disabled = false; }
@@ -201,5 +202,73 @@
     function sum(list) { return list.map(function (r) { return r.item_name + ' ' + r.qty + ' ' + r.unit; }).join(', '); }
     await logActivity_('Dispatch', who, 'Delivery Challan Edited', no + ' — pehle: ' + sum(rows) + ' | ab: ' + sum(items));
   }
+})();
+</script><script>/* ===== Add-on: New Challan form ke neeche date-wise challan list ===== */
+(function () {
+  var shown = 20, seq = 0;
+  var tab = document.getElementById('disp-challan');
+  if (!tab) return;
+  var box = document.createElement('div');
+  box.id = 'dcRecent'; box.style.marginTop = '22px';
+  tab.appendChild(box);
+
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+
+  async function load() {
+    var mine = ++seq;
+    if (!box.firstChild) box.appendChild(el('div', 'Loading...', 'empty'));
+    var rows = [], from = 0, size = 500, map, list, more;
+    /* tab tak rows lao jab tak 'shown' se zyada challan na mil jayen */
+    while (true) {
+      var r = await sb.from('delivery_challan_data').select('*').order('date', { ascending: false }).order('ts', { ascending: false }).order('id', { ascending: false }).range(from, from + size - 1);
+      if (mine !== seq) return;
+      if (r.error) { box.textContent = 'Challan list load nahi hui: ' + r.error.message; return; }
+      rows = rows.concat(r.data || []);
+      map = new Map();
+      rows.forEach(function (x) { if (!map.has(x.challan_no)) map.set(x.challan_no, []); map.get(x.challan_no).push(x); });
+      more = (r.data || []).length === size;
+      if (!more || map.size > shown) break;
+      from += size;
+    }
+    list = Array.from(map.entries());
+    box.textContent = '';
+    box.appendChild(el('h3', 'Bane hue Challan', 'sec'));
+    if (!list.length) { box.appendChild(el('div', 'Abhi koi challan nahi hai.', 'empty')); return; }
+    var lastDate = null;
+    list.slice(0, shown).forEach(function (entry) {
+      var no = entry[0], items = entry[1], h = items[0];
+      var date = h.date ? isoToDisplayDate_(h.date) : 'Bina date';
+      if (date !== lastDate) {
+        lastDate = date;
+        var d = el('div', date); d.style.cssText = 'font-weight:600;margin:14px 0 6px';
+        box.appendChild(d);
+      }
+      var card = el('div');
+      card.style.cssText = 'border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-bottom:8px';
+      var title = el('div'); title.appendChild(el('b', no));
+      title.appendChild(document.createTextNode(' — ' + (h.event || 'no event') + ' → ' + (h.dispatched_to || '')));
+      card.appendChild(title);
+      card.appendChild(el('div', items.map(function (i) { return i.item_name + ' ' + i.qty + ' ' + (i.unit || ''); }).join(', '), 'meta'));
+      var acts = el('div'); acts.style.marginTop = '6px';
+      [['⬇ PDF', downloadChallanPdf], ['✎ Edit', editChallan]].forEach(function (a) {
+        var b = el('button', a[0], 'btn small'); b.type = 'button'; b.style.marginRight = '8px';
+        b.onclick = function () { a[1](no); };
+        acts.appendChild(b);
+      });
+      card.appendChild(acts);
+      box.appendChild(card);
+    });
+    if (list.length > shown || more) {
+      var m = el('button', 'Load 20 more', 'btn small'); m.type = 'button';
+      m.onclick = function () { shown += 20; load(); };
+      box.appendChild(m);
+    }
+  }
+
+  /* form khulne aur challan save hone par list taaza ho */
+  var baseInit = window.initChallanForm;
+  window.initChallanForm = function () { load(); return baseInit.apply(this, arguments); };
+  /* edit save hone par bhi */
+  window.addEventListener('challan-edited', load);
 })();
 </script></body></html>
