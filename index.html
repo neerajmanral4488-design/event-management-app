@@ -6,6 +6,11 @@
   function low(v) { return String(v || '').trim().toLowerCase(); }
   function num(v) { return parseFloat(v) || 0; }
 
+  /* Challan par chhapne wali company ki jankari, yahan bharein */
+  var COMPANY = { name: 'Lick Sip Dip Private Limited',
+    address: 'Ground And First Floor, Plot No. 112, Gali No. 1, Old Lal Dora Of 1908-09, Dabri Village, South West Delhi, New Delhi - 110045',
+    gstin: '07AAECL2650C1ZX', state: 'Delhi, Code: 07', cin: 'U55101DL2020PTC366318', udyam: 'UDYAM-DL-11-0036833' };
+
   async function challanRows(no) {
     var r = await sb.from(TABLE).select('*').eq('challan_no', no).order('id');
     if (r.error) throw new Error(r.error.message);
@@ -31,41 +36,66 @@
     try {
       var rows = await challanRows(no), h = rows[0], JsPDF = await pdfLib();
       var doc = new JsPDF({ unit: 'mm', format: 'a4' });
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(16);
-      doc.text(document.title || 'Delivery Challan', 105, 16, { align: 'center' });
-      doc.setFontSize(12); doc.text('DELIVERY CHALLAN', 105, 23, { align: 'center' });
-      doc.autoTable({
-        startY: 28, theme: 'grid', styles: { fontSize: 10 },
-        columnStyles: { 0: { fontStyle: 'bold', cellWidth: 32 }, 1: { cellWidth: 59 }, 2: { fontStyle: 'bold', cellWidth: 32 } },
-        body: [
-          ['Challan No', h.challan_no, 'Date', h.date ? isoToDisplayDate_(h.date) : ''],
-          ['Dispatched To', h.dispatched_to || '', 'Vehicle No', h.vehicle_no || ''],
-          ['Event', h.event || '', 'Dispatched By', h.dispatched_by || '']
-        ]
-      });
-      [FINISHED, FIXED].forEach(function (cat) {
-        var list = rows.filter(function (r) { return (r.category === FIXED) === (cat === FIXED); });
-        if (!list.length) return;
-        doc.autoTable({
-          startY: doc.lastAutoTable.finalY + 6, theme: 'grid', styles: { fontSize: 10 },
-          headStyles: { fillColor: [11, 56, 102] },
-          head: [[{ content: cat, colSpan: 4 }], ['S.No', 'Item Name', 'Qty', 'Unit']],
-          columnStyles: { 0: { cellWidth: 16 }, 2: { cellWidth: 25 }, 3: { cellWidth: 30 } },
-          body: list.map(function (r, i) { return [i + 1, r.item_name, r.qty, r.unit || '']; })
-        });
-      });
-      var y = doc.lastAutoTable.finalY + 8;
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-      if (h.remarks) {
-        var lines = doc.splitTextToSize('Remarks: ' + h.remarks, 180);
-        if (y + lines.length * 5 > 270) { doc.addPage(); y = 20; }
-        doc.text(lines, 15, y); y += lines.length * 5;
+      var P = [132, 52, 148];
+      function accents() {
+        doc.setFillColor(P[0], P[1], P[2]);
+        doc.triangle(160, 0, 210, 0, 210, 26, 'F'); doc.triangle(0, 272, 0, 297, 48, 297, 'F');
       }
-      y += 28;
-      if (y > 280) { doc.addPage(); y = 40; }
-      [['Dispatched By', 15], ['Security / Gate', 82], ['Received By', 149]].forEach(function (s) {
-        doc.line(s[1], y - 5, s[1] + 46, y - 5); doc.text(s[0], s[1] + 23, y, { align: 'center' });
+      function t(text, x, y, bold, color, size) {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size || 10);
+        var c = color || [30, 30, 30]; doc.setTextColor(c[0], c[1], c[2]); doc.text(String(text), x, y);
+      }
+      function field(label, value, x, y, w) {
+        t(label, x, y); t(':', x + 28, y);
+        if (value) t(doc.splitTextToSize(String(value), w || 58)[0], x + 31, y);
+      }
+      var C = COMPANY, contact = ['Address', 'Phone No', 'Email ID', 'GSTIN'], keys = ['address', 'phone', 'email', 'gstin'];
+      accents();
+      t('Delivery Challan', 14, 18, true, P, 26);
+      doc.setDrawColor(P[0], P[1], P[2]); doc.setLineWidth(0.8); doc.line(14, 22, 104, 22);
+      t('Company Name : ' + C.name, 14, 30, true, P, 11);
+      var cy = 36;
+      [['Address', C.address], ['GSTIN/UIN', C.gstin], ['State Name', C.state], ['CIN', C.cin], ['UDYAM/MSME', C.udyam]].forEach(function (p) {
+        t(p[0], 14, cy); t(':', 42, cy);
+        doc.splitTextToSize(p[1], 140).forEach(function (line) { t(line, 45, cy); cy += 5; });
       });
+      var dy = cy - 56; /* company block ke hisaab se baaki hissa neeche */
+      t('Delivery Challan For :', 14, 61 + dy, true, P, 11); t('Shipping To :', 112, 61 + dy, true, P, 11);
+      field('Party Name', h.dispatched_to, 14, 67 + dy); field('Shipping Name', h.dispatched_to, 112, 67 + dy);
+      contact.forEach(function (l, i) { field(l, '', 14, 72 + dy + i * 5); field(l, '', 112, 72 + dy + i * 5); });
+      field('Challan No', h.challan_no, 14, 96 + dy); field('Delivery Time', '', 112, 96 + dy);
+      field('Date', h.date ? isoToDisplayDate_(h.date) : '', 14, 101 + dy); field('Vehicle No', h.vehicle_no, 112, 101 + dy);
+      field('Event', h.event, 14, 106 + dy);
+
+      var totals = {};
+      rows.forEach(function (r) { var u = r.unit || ''; totals[u] = Math.round(((totals[u] || 0) + num(r.qty)) * 1000) / 1000; });
+      var body = rows.map(function (r, i) { return [i + 1, r.item_name + (r.category === FIXED ? ' (Fixed Asset)' : ''), '', r.qty, r.unit || '']; });
+      while (body.length < 8) body.push(['', '', '', '', '']);
+      doc.autoTable({
+        startY: 111 + dy, theme: 'grid', margin: { left: 14, right: 14, bottom: 30 }, showFoot: 'lastPage',
+        styles: { fontSize: 10, lineColor: [215, 195, 220], lineWidth: 0.2 },
+        headStyles: { fillColor: P, textColor: 255, halign: 'center' },
+        footStyles: { fillColor: [232, 215, 235], textColor: P },
+        head: [['SL NO.', 'Item Name', 'HSN/SAC\nCode', 'Quantity', 'Unit']],
+        body: body,
+        foot: [['', 'TOTAL', '', { content: Object.keys(totals).map(function (u) { return totals[u] + ' ' + u; }).join(', '), colSpan: 2 }]],
+        columnStyles: { 0: { cellWidth: 18 }, 2: { cellWidth: 28 }, 3: { cellWidth: 28 }, 4: { cellWidth: 28 } },
+        didDrawPage: function (d) { if (d.pageNumber > 1) accents(); }
+      });
+
+      var y = doc.lastAutoTable.finalY + 8;
+      var remarks = h.remarks ? doc.splitTextToSize('Remarks : ' + h.remarks, 180) : [];
+      if (y + remarks.length * 5 + 80 > 290) { doc.addPage(); accents(); y = 34; }
+      if (remarks.length) { t(remarks, 14, y); y += remarks.length * 5 + 2; }
+      t('Terms & Conditions :', 14, y); doc.setFontSize(10); t('For, ' + C.name, 196 - doc.getTextWidth('For, ' + C.name), y);
+      doc.setDrawColor(90, 90, 90); doc.setLineWidth(0.3); doc.line(132, y + 20, 196, y + 20);
+      t('Authorized Sign', 150, y + 26);
+      function sign(title, name, x, top) {
+        t(title + ' :', x, top);
+        ['Name', 'Comment', 'Date', 'Signature'].forEach(function (l, i) { field(l, l === 'Name' ? name : '', x, top + 6 + i * 5.5); });
+      }
+      sign('Received By', '', 14, y + 30);
+      sign('Delivered By', h.dispatched_by, 112, y + 44);
       doc.save(no + '.pdf');
     } catch (e) { alert(e.message || 'PDF nahi ban payi.'); }
   };
@@ -234,30 +264,27 @@
     box.textContent = '';
     box.appendChild(el('h3', 'Bane hue Challan', 'sec'));
     if (!list.length) { box.appendChild(el('div', 'Abhi koi challan nahi hai.', 'empty')); return; }
+    var wrap = el('div', null, 'table-wrap'), table = el('table', null, 'dispatch-table'), body = el('tbody');
+    var head = table.createTHead().insertRow();
+    ['Challan', 'Event', 'To', 'Action'].forEach(function (n) { head.appendChild(el('th', n)); });
     var lastDate = null;
     list.slice(0, shown).forEach(function (entry) {
-      var no = entry[0], items = entry[1], h = items[0];
+      var no = entry[0], h = entry[1][0];
       var date = h.date ? isoToDisplayDate_(h.date) : 'Bina date';
       if (date !== lastDate) {
         lastDate = date;
-        var d = el('div', date); d.style.cssText = 'font-weight:600;margin:14px 0 6px';
-        box.appendChild(d);
+        var d = body.insertRow().insertCell(); d.colSpan = 4; d.textContent = date; d.style.fontWeight = '600';
       }
-      var card = el('div');
-      card.style.cssText = 'border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-bottom:8px';
-      var title = el('div'); title.appendChild(el('b', no));
-      title.appendChild(document.createTextNode(' — ' + (h.event || 'no event') + ' → ' + (h.dispatched_to || '')));
-      card.appendChild(title);
-      card.appendChild(el('div', items.map(function (i) { return i.item_name + ' ' + i.qty + ' ' + (i.unit || ''); }).join(', '), 'meta'));
-      var acts = el('div'); acts.style.marginTop = '6px';
-      [['⬇ PDF', downloadChallanPdf], ['✎ Edit', editChallan]].forEach(function (a) {
-        var b = el('button', a[0], 'btn small'); b.type = 'button'; b.style.marginRight = '8px';
-        b.onclick = function () { a[1](no); };
-        acts.appendChild(b);
+      var tr = body.insertRow();
+      [no, h.event || '—', h.dispatched_to || '—'].forEach(function (v) { tr.insertCell().textContent = v; });
+      var acts = tr.insertCell(); acts.style.whiteSpace = 'nowrap';
+      [['PDF', downloadChallanPdf], ['Edit', editChallan]].forEach(function (a) {
+        var btn = el('button', a[0], 'btn small'); btn.type = 'button'; btn.style.marginRight = '6px';
+        btn.onclick = function () { a[1](no); };
+        acts.appendChild(btn);
       });
-      card.appendChild(acts);
-      box.appendChild(card);
     });
+    table.appendChild(body); wrap.appendChild(table); box.appendChild(wrap);
     if (list.length > shown || more) {
       var m = el('button', 'Load 20 more', 'btn small'); m.type = 'button';
       m.onclick = function () { shown += 20; load(); };
