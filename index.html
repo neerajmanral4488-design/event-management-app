@@ -233,56 +233,102 @@
     await logActivity_('Dispatch', who, 'Delivery Challan Edited', no + ' — pehle: ' + sum(rows) + ' | ab: ' + sum(items));
   }
 })();
-</script><script>/* ===== Add-on: New Challan form ke neeche date-wise challan list ===== */
+</script><script>/* ===== Add-on: challan list (New Challan + Goods Return) status ke saath ===== */
 (function () {
-  var shown = 20, seq = 0;
-  var tab = document.getElementById('disp-challan');
-  if (!tab) return;
-  var box = document.createElement('div');
-  box.id = 'dcRecent'; box.style.marginTop = '22px';
-  tab.appendChild(box);
+  var shown = 20, seq = 0, FIXED = 'Fixed Asset';
+  var boxes = ['disp-challan', 'disp-return'].map(function (id) {
+    var tab = document.getElementById(id);
+    if (!tab) return null;
+    var b = document.createElement('div'); b.className = 'dc-list'; b.style.marginTop = '22px';
+    tab.appendChild(b); return b;
+  }).filter(Boolean);
 
   function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+  function low(v) { return String(v || '').trim().toLowerCase(); }
+  function num(v) { return parseFloat(v) || 0; }
+  function round(v) { return Math.round(v * 1000) / 1000; }
 
-  async function load() {
-    var mine = ++seq;
-    if (!box.firstChild) box.appendChild(el('div', 'Loading...', 'empty'));
-    var rows = [], from = 0, size = 500, map, list, more;
-    /* tab tak rows lao jab tak 'shown' se zyada challan na mil jayen */
+  async function all(make) {
+    var out = [], from = 0;
     while (true) {
-      var r = await sb.from('delivery_challan_data').select('*').order('date', { ascending: false }).order('ts', { ascending: false }).order('id', { ascending: false }).range(from, from + size - 1);
-      if (mine !== seq) return;
-      if (r.error) { box.textContent = 'Challan list load nahi hui: ' + r.error.message; return; }
-      rows = rows.concat(r.data || []);
-      map = new Map();
-      rows.forEach(function (x) { if (!map.has(x.challan_no)) map.set(x.challan_no, []); map.get(x.challan_no).push(x); });
-      more = (r.data || []).length === size;
-      if (!more || map.size > shown) break;
-      from += size;
+      var r = await make().range(from, from + 999);
+      if (r.error) throw new Error(r.error.message);
+      out = out.concat(r.data || []);
+      if ((r.data || []).length < 1000) return out;
+      from += 1000;
     }
-    list = Array.from(map.entries());
+  }
+
+  /* Return event ke hisaab se bharta hai, isliye sabse purane challan se ginte hain */
+  async function statuses(events) {
+    var out = new Map();
+    if (!events.length) return out;
+    var sent = await all(function () { return sb.from('delivery_challan_data').select('id,ts,challan_no,event,category,item_name,qty').in('event', events).order('ts').order('id'); });
+    var back = await all(function () { return sb.from('goods_return_data').select('id,event,category,item_name,qty_good,qty_damaged,qty_missing').in('event', events).order('id'); });
+    var pool = {};
+    function key(r) { return low(r.event) + '|' + low(r.item_name); }
+    back.forEach(function (r) {
+      if (r.category !== FIXED) return;
+      var p = pool[key(r)] || (pool[key(r)] = { good: 0, damaged: 0, missing: 0 });
+      p.good += num(r.qty_good); p.damaged += num(r.qty_damaged); p.missing += num(r.qty_missing);
+    });
+    sent.forEach(function (r) {
+      var s = out.get(r.challan_no);
+      if (!s) out.set(r.challan_no, s = { assets: 0, back: 0, damaged: 0, missing: 0 });
+      if (r.category !== FIXED) return;
+      var need = num(r.qty), p = pool[key(r)];
+      s.assets += need;
+      if (!p) return;
+      ['good', 'damaged', 'missing'].forEach(function (k) {
+        var take = Math.min(need, p[k]); p[k] -= take; need -= take; s.back += take;
+        if (k !== 'good') s[k] += take;
+      });
+    });
+    return out;
+  }
+
+  function statusOf(s) {
+    if (!s) return { text: '—', color: '', pending: false };
+    if (!s.assets) return { text: 'Delivered', color: 'var(--green)', pending: false };
+    var left = round(s.assets - s.back), extra = [];
+    if (s.damaged) extra.push(round(s.damaged) + ' damaged');
+    if (s.missing) extra.push(round(s.missing) + ' missing');
+    var tail = extra.length ? ' (' + extra.join(', ') + ')' : '';
+    if (left <= 0.0001) return { text: 'Returned' + tail, color: 'var(--green)', pending: false };
+    if (s.back > 0) return { text: 'Partial — ' + left + ' baaki' + tail, color: 'var(--amber)', pending: true };
+    return { text: 'Return pending — ' + left, color: 'var(--red)', pending: true };
+  }
+
+  async function openReturn(event) {
+    document.querySelectorAll('#dept-dispatch .seg-tab').forEach(function (t) { t.classList.toggle('active', t.dataset.disp === 'return'); });
+    document.querySelectorAll('#dept-dispatch .subview').forEach(function (v) { v.classList.toggle('active', v.id === 'disp-return'); });
+    await baseReturns();
+    var sel = document.getElementById('grEvent');
+    var opt = Array.prototype.find.call(sel.options, function (o) { return low(o.value) === low(event); });
+    if (!opt) { alert('Is event ka return list mein nahi mila.'); return; }
+    sel.value = opt.value;
+    await loadReturnItems();
+    sel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function draw(box, list, st, more) {
     box.textContent = '';
-    box.appendChild(el('h3', 'Bane hue Challan', 'sec'));
+    box.appendChild(el('h3', 'Challan Status', 'sec'));
     if (!list.length) { box.appendChild(el('div', 'Abhi koi challan nahi hai.', 'empty')); return; }
     var wrap = el('div', null, 'table-wrap'), table = el('table', null, 'dispatch-table'), body = el('tbody');
     var head = table.createTHead().insertRow();
-    ['Challan', 'Event', 'To', 'Action'].forEach(function (n) { head.appendChild(el('th', n)); });
-    var lastDate = null;
+    ['Dispatch Date', 'Challan', 'Event', 'To', 'Action', 'Status'].forEach(function (n) { head.appendChild(el('th', n)); });
     list.slice(0, shown).forEach(function (entry) {
-      var no = entry[0], h = entry[1][0];
-      var date = h.date ? isoToDisplayDate_(h.date) : 'Bina date';
-      if (date !== lastDate) {
-        lastDate = date;
-        var d = body.insertRow().insertCell(); d.colSpan = 4; d.textContent = date; d.style.fontWeight = '600';
-      }
-      var tr = body.insertRow();
-      [no, h.event || '—', h.dispatched_to || '—'].forEach(function (v) { tr.insertCell().textContent = v; });
+      var no = entry[0], h = entry[1], s = statusOf(st.get(no)), tr = body.insertRow();
+      [h.date ? isoToDisplayDate_(h.date) : '—', no, h.event || '—', h.dispatched_to || '—'].forEach(function (v) { tr.insertCell().textContent = v; });
       var acts = tr.insertCell(); acts.style.whiteSpace = 'nowrap';
-      [['PDF', downloadChallanPdf], ['Edit', editChallan]].forEach(function (a) {
-        var btn = el('button', a[0], 'btn small'); btn.type = 'button'; btn.style.marginRight = '6px';
-        btn.onclick = function () { a[1](no); };
+      var buttons = [['PDF', function () { downloadChallanPdf(no); }], ['Edit', function () { editChallan(no); }]];
+      if (s.pending && h.event) buttons.push(['Return', function () { openReturn(h.event); }]);
+      buttons.forEach(function (a) {
+        var btn = el('button', a[0], 'btn small'); btn.type = 'button'; btn.style.marginRight = '6px'; btn.onclick = a[1];
         acts.appendChild(btn);
       });
+      var cell = tr.insertCell(); cell.textContent = s.text; cell.style.color = s.color; cell.style.fontWeight = '600';
     });
     table.appendChild(body); wrap.appendChild(table); box.appendChild(wrap);
     if (list.length > shown || more) {
@@ -292,10 +338,35 @@
     }
   }
 
-  /* form khulne aur challan save hone par list taaza ho */
+  async function load() {
+    var mine = ++seq;
+    try {
+      var rows = [], from = 0, size = 500, map, more;
+      while (true) {
+        var r = await sb.from('delivery_challan_data').select('challan_no,date,event,dispatched_to,ts,id').order('date', { ascending: false }).order('ts', { ascending: false }).order('id', { ascending: false }).range(from, from + size - 1);
+        if (r.error) throw new Error(r.error.message);
+        rows = rows.concat(r.data || []);
+        map = new Map();
+        rows.forEach(function (x) { if (!map.has(x.challan_no)) map.set(x.challan_no, x); });
+        more = (r.data || []).length === size;
+        if (!more || map.size > shown) break;
+        from += size;
+      }
+      var list = Array.from(map.entries());
+      var events = Array.from(new Set(list.slice(0, shown).map(function (e) { return e[1].event; }).filter(Boolean)));
+      var st = await statuses(events);
+      if (mine !== seq) return;
+      boxes.forEach(function (b) { draw(b, list, st, more); });
+    } catch (e) {
+      if (mine === seq) boxes.forEach(function (b) { b.textContent = 'Challan list load nahi hui: ' + e.message; });
+    }
+  }
+
   var baseInit = window.initChallanForm;
   window.initChallanForm = function () { load(); return baseInit.apply(this, arguments); };
-  /* edit save hone par bhi */
+  /* Return tab khulne aur return save hone par bhi status taaza */
+  var baseReturns = window.loadReturnEvents;
+  window.loadReturnEvents = function () { load(); return baseReturns.apply(this, arguments); };
   window.addEventListener('challan-edited', load);
 })();
 </script></body></html>
